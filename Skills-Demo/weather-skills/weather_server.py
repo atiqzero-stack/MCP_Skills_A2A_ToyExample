@@ -8,8 +8,13 @@ MCP Weather Server — demonstrates all three MCP primitives:
 import json
 import httpx
 from pathlib import Path
+
+# FastMCP is the high-level Python API for creating an MCP server.
+# It registers Python functions as MCP tools, resources, and prompts.
 from mcp.server.fastmcp import FastMCP
 
+# Create the named MCP server. @mcp.tool(), @mcp.resource(), and @mcp.prompt()
+# decorators add Python functions to this server for MCP clients to discover.
 mcp = FastMCP("weather-skills")
 
 NWS_API_BASE = "https://api.weather.gov"
@@ -86,6 +91,8 @@ def get_alert_severity_guide() -> str:
 # TOOLS — callable functions the LLM can invoke
 # ===========================================================================
 
+# @mcp.tool() registers a Python function as an MCP tool. FastMCP derives the
+# tool description and parameter schema from the function signature and docstring.
 @mcp.tool()
 async def get_alerts(state: str) -> str:
     """Get active weather alerts for a US state.
@@ -250,4 +257,6 @@ Follow these steps exactly:
 # ===========================================================================
 
 if __name__ == "__main__":
+    # Run this MCP server over standard input/output (stdio), so an MCP client
+    # can launch the process and communicate with it through stdin and stdout.
     mcp.run(transport="stdio")
