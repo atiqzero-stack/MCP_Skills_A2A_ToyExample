@@ -24,8 +24,19 @@ USER_AGENT = "weather-skills-mcp/1.0"
 # Helper
 # ---------------------------------------------------------------------------
 
+# Shared HTTP helper for National Weather Service API requests.
 async def _nws_get(url: str) -> dict:
-    """Make a request to the NWS API with proper headers."""
+    """Send an NWS GET request and return the decoded JSON response.
+
+    Args:
+        url: Fully formed National Weather Service API URL.
+
+    Returns:
+        The response body decoded as a dictionary.
+
+    Raises:
+        httpx.HTTPStatusError: If the NWS API returns an unsuccessful status.
+    """
     async with httpx.AsyncClient() as client:
         response = await client.get(
             url,
@@ -40,16 +51,26 @@ async def _nws_get(url: str) -> dict:
 # RESOURCES — static data the server exposes for the LLM / client to read
 # ===========================================================================
 
+# Resource: return the state-code lookup data stored in the local JSON file.
 @mcp.resource("weather://state-codes")
 def get_state_codes() -> str:
-    """JSON mapping of US two-letter state codes to full state names."""
+    """Return a JSON mapping of US state codes to full state names.
+
+    This resource lets MCP clients resolve state abbreviations without keeping
+    a separate copy of the mapping.
+    """
     state_codes_path = Path(__file__).parent / "state_codes.json"
     return state_codes_path.read_text()
 
 
+# Resource: return guidance for interpreting NWS alert severity.
 @mcp.resource("weather://alert-severity-guide")
 def get_alert_severity_guide() -> str:
-    """Guide explaining NWS alert severity levels and recommended actions."""
+    """Return a JSON guide describing alert severities and recommended actions.
+
+    The guide ranks severity levels and summarizes the meaning of Warning,
+    Watch, Advisory, and Statement products.
+    """
     return json.dumps({
         "severity_levels": [
             {
@@ -93,20 +114,29 @@ def get_alert_severity_guide() -> str:
 
 # @mcp.tool() registers a Python function as an MCP tool. FastMCP derives the
 # tool description and parameter schema from the function signature and docstring.
+# Tool: retrieve active NWS alerts for a single US state.
 @mcp.tool()
 async def get_alerts(state: str) -> str:
-    """Get active weather alerts for a US state.
+    """Get active National Weather Service alerts for a US state.
 
     Args:
         state: Two-letter US state code (e.g. CA, TX, NY)
+
+    Returns:
+        A summary of the first 20 active alerts, or a no-alerts message.
+
+    The state code is normalized to uppercase before it is included in the
+    NWS API request.
     """
     url = f"{NWS_API_BASE}/alerts/active?area={state.upper()}"
     data = await _nws_get(url)
 
+    # No features means the API found no active alerts for this state.
     features = data.get("features", [])
     if not features:
         return f"No active weather alerts for {state.upper()}."
 
+    # Extract the fields needed to produce concise, readable alert summaries.
     alerts = []
     for feature in features[:20]:  # cap at 20
         props = feature.get("properties", {})
@@ -121,15 +151,19 @@ async def get_alerts(state: str) -> str:
     return f"Active alerts for {state.upper()}:\n\n" + "\n---\n".join(alerts)
 
 
+# Tool: retrieve the forecast for geographic coordinates.
 @mcp.tool()
 async def get_forecast(latitude: float, longitude: float) -> str:
-    """Get the weather forecast for a location.
+    """Get the next several weather forecast periods for a location.
 
     Args:
         latitude: Latitude of the location
         longitude: Longitude of the location
+
+    Returns:
+        A text summary containing the next five forecast periods.
     """
-    # Step 1: get the forecast grid endpoint for this location
+    # Step 1: Convert coordinates to the matching NWS forecast-grid endpoint.
     points_url = f"{NWS_API_BASE}/points/{latitude},{longitude}"
     points_data = await _nws_get(points_url)
 
@@ -138,6 +172,7 @@ async def get_forecast(latitude: float, longitude: float) -> str:
     # Step 2: get the actual forecast
     forecast_data = await _nws_get(forecast_url)
 
+    # Format up to five forecast periods with temperature and wind details.
     periods = forecast_data["properties"]["periods"]
     forecasts = []
     for period in periods[:5]:  # next 5 periods
@@ -155,15 +190,21 @@ async def get_forecast(latitude: float, longitude: float) -> str:
 # PROMPTS (SKILLS) — reusable prompt templates with domain expertise
 # ===========================================================================
 
+# Prompt: guide an LLM through an outdoor-event weather readiness assessment.
 @mcp.prompt()
 def outdoor_event_readiness(location: str, date: str, event_type: str) -> str:
-    """Assess whether an outdoor event is safe to hold given weather conditions.
+    """Build a prompt that assesses outdoor-event weather readiness.
 
     Args:
         location: City and state (e.g. "Austin, TX")
         date: Target date (e.g. "this Saturday", "March 15")
         event_type: Type of event (e.g. "wedding", "concert", "5K run")
+
+    Returns:
+        Instructions for checking alerts and forecast conditions and producing
+        a GO, CAUTION, or NO-GO recommendation.
     """
+    # Interpolate the user's trip details into a repeatable weather workflow.
     return f"""You are an outdoor event weather advisor. A user wants to hold a
 {event_type} in {location} on {date}.
 
@@ -187,13 +228,19 @@ Follow these steps exactly:
 6. End with a concise packing/preparation checklist for the event organizer."""
 
 
+# Prompt: guide an LLM through a state-level severe-weather briefing.
 @mcp.prompt()
 def severe_weather_briefing(state: str) -> str:
-    """Generate a structured severe weather briefing for a US state.
+    """Build a prompt for creating a structured severe-weather briefing.
 
     Args:
         state: Two-letter US state code (e.g. CA, TX, NY)
+
+    Returns:
+        Instructions for prioritizing alerts, forecasting affected areas, and
+        producing actionable emergency recommendations.
     """
+    # Interpolate the target state into the briefing instructions.
     return f"""You are an emergency weather briefer providing a structured
 situation report for {state}.
 
@@ -223,13 +270,19 @@ Follow these steps exactly:
    Specific steps residents should take, based on the severity guide."""
 
 
+# Prompt: guide an LLM through comparing weather across several destinations.
 @mcp.prompt()
 def multi_day_trip_planner(destinations: str) -> str:
-    """Plan a multi-destination trip with weather-optimized scheduling.
+    """Build a prompt for planning weather-aware travel across destinations.
 
     Args:
         destinations: Comma-separated list of cities (e.g. "Miami FL, Austin TX, Denver CO")
+
+    Returns:
+        Instructions for comparing forecasts and producing a day-by-day
+        weather-optimized itinerary.
     """
+    # Interpolate the destination list into the multi-city planning workflow.
     return f"""You are a travel weather planner helping optimize a multi-city trip.
 The user wants to visit: {destinations}
 
